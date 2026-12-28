@@ -15,6 +15,18 @@ import java.util.concurrent.*;
 
 public final class Tunnel extends VpnService {
   static volatile Tunnel current;
+  static volatile Runnable onStatus;
+  static final Handler main = new Handler(Looper.getMainLooper());
+
+  void publishStatus() {
+    Quick.refresh(this);
+    main.post(
+        () -> {
+          Runnable callback = onStatus;
+          if (callback != null) callback.run();
+        });
+  }
+
   static volatile String phase = "Disconnected", country = "", endpoint = "", exit = "";
   static volatile long started, rx, tx, down, up;
   static volatile boolean connected;
@@ -29,6 +41,10 @@ public final class Tunnel extends VpnService {
   int rate;
   static String transport = "";
   boolean usingFallback;
+  // A short-lived hint for reconnects on the same underlying network only.
+  static volatile Network fallbackNetwork;
+  static volatile String fallbackCountry = "";
+  static volatile long fallbackUntil;
   String fallbackReason = "";
   long lastSaved;
 
@@ -77,12 +93,12 @@ public final class Tunnel extends VpnService {
         .build();
   }
 
-  void state(String value) {
-    if (!running) return;
+  synchronized void state(String value) {
+    if (!running || current != this || value.equals(phase)) return;
     phase = value;
     Log.i("OceanVPN", value);
     notices.notify(9, notification());
-    Quick.refresh(this);
+    publishStatus();
   }
 
   public int onStartCommand(Intent i, int flags, int startId) {
@@ -102,7 +118,7 @@ public final class Tunnel extends VpnService {
     endpoint = exit = "";
     started = rx = tx = up = down = 0;
     startForeground(9, notification());
-    Quick.refresh(this);
+    publishStatus();
     String ip = i == null ? null : i.getStringExtra("ip");
     new Thread(() -> runLoop(ip), "Relay").start();
     return START_STICKY;
@@ -144,8 +160,9 @@ public final class Tunnel extends VpnService {
   }
 
   void switchServer() {
-    if (!connected) return;
+    if (!connected || switchNow) return;
     switchNow = true;
+    state("Switching servers");
     interruptEngine();
   }
 
@@ -156,7 +173,7 @@ public final class Tunnel extends VpnService {
     connected = false;
     current = null;
     phase = "Disconnected";
-    Quick.refresh(this);
+    publishStatus();
     interruptEngine();
     closeTun();
     stopForeground(STOP_FOREGROUND_REMOVE);
@@ -181,27 +198,46 @@ public final class Tunnel extends VpnService {
     if (first == null) first = p.getString("server", null);
     while (running) {
       try {
-        if (Relay.physical(this) == null) {
+        Network physical = Relay.physical(this);
+        if (physical == null) {
           state("Waiting for network");
           SystemClock.sleep(2500);
           continue;
         }
+        if (Relay.all.isEmpty()) state("Finding servers");
         Relay.refresh(this, false);
         if (!running) return;
         List<Relay> rows = Relay.ranked(p, country);
         if (rows.isEmpty()) throw new IOException("No relays");
-        if (tried.isEmpty()
-            && (first == null || first.isEmpty())
-            && rows.stream().noneMatch(r -> r.ms > 0)) {
-          state("Testing servers");
+        if (tried.isEmpty() && rows.stream().noneMatch(r -> r.ms > 0)) {
           List<Relay> probes = new ArrayList<>();
           for (Relay r : rows) if (!r.udp && probes.size() < 6) probes.add(r);
-          Relay.measure(this, probes);
-          rows = Relay.ranked(p, country);
+          if (!probes.isEmpty()) {
+            if (preferUdp && rows.stream().anyMatch(r -> r.udp)
+                || first != null && !first.isEmpty()) {
+              new Thread(() -> Relay.measure(getApplicationContext(), probes), "FallbackCheck")
+                  .start();
+            } else {
+              state("Testing servers");
+              Relay.measure(this, probes);
+              rows = Relay.ranked(p, country);
+            }
+          }
         }
         if (!running) return;
-        boolean udpFirst = preferUdp && !fallback;
-        rows.sort(Comparator.comparingInt(r -> r.udp == udpFirst ? 0 : 1));
+        boolean reuseTcp =
+            tried.isEmpty()
+                && physical.equals(fallbackNetwork)
+                && country.equals(fallbackCountry)
+                && SystemClock.elapsedRealtime() < fallbackUntil;
+        boolean udpFirst = preferUdp && !fallback && !reuseTcp;
+        String recent = p.getString("recent." + country + (udpFirst ? ".UDP" : ".TCP"), "");
+        rows.sort(
+            Comparator.comparingInt(
+                r ->
+                    r.udp != udpFirst
+                        ? 4
+                        : r.ms < 0 ? 3 : r.key().equals(recent) ? 0 : r.ms > 0 ? 1 : 2));
         if (first != null) {
           String target = first;
           rows.sort(
@@ -251,7 +287,10 @@ public final class Tunnel extends VpnService {
           fallback = next.udp || (usingFallback && !connected);
           if (problem.isEmpty()) problem = "Connection dropped";
           if (next.udp) fallbackReason = problem;
+          if (reuseTcp && !next.udp) fallbackUntil = 0;
           Log.i("OceanVPN", transport + " · " + problem);
+          String lastKey = "recent." + country + "." + transport;
+          if (next.key().equals(p.getString(lastKey, ""))) p.edit().remove(lastKey).apply();
           record("fail.");
         } else fallback = false;
         if (connected) {
@@ -270,9 +309,14 @@ public final class Tunnel extends VpnService {
           shutdown();
           return;
         }
-        state(tryTcp ? "UDP failed · trying TCP" : "Switching servers");
+        state(
+            tryTcp
+                ? (next.udp ? "UDP failed · trying TCP" : "Trying another TCP server")
+                : "Switching servers");
         int wait =
-            (tryTcp && next.udp) || switchNow ? 300 : Math.min(15000, 500 << Math.min(5, rounds));
+            (tryTcp && next.udp) || switchNow
+                ? 300
+                : Math.min(15000, 500 << Math.min(5, Math.max(0, rounds - 3)));
         SystemClock.sleep(wait + ThreadLocalRandom.current().nextInt(wait / 4 + 1));
       } catch (Exception e) {
         state("Directory unavailable · retrying");
@@ -547,6 +591,13 @@ public final class Tunnel extends VpnService {
             started = SystemClock.elapsedRealtime();
             connected = true;
             record("ok.");
+            p.edit().putString("recent." + country + "." + transport, relay.key()).apply();
+            if (relay.udp) fallbackUntil = 0;
+            else if (usingFallback) {
+              fallbackNetwork = Relay.physical(this);
+              fallbackCountry = country;
+              fallbackUntil = SystemClock.elapsedRealtime() + 300000;
+            }
             history(usingFallback ? "UDP: " + fallbackReason + " → TCP connected" : "Connected");
             state("Connected · " + transport);
           }

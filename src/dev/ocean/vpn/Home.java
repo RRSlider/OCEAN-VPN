@@ -178,13 +178,15 @@ public class Home extends Activity {
     ImageView mark = new ImageView(this);
     mark.setImageResource(R.drawable.mark);
     if (!wide()) card.addView(mark, dp(76), dp(76));
-    title = label("", 24, TEXT);
+    title = label("", 22, TEXT);
     title.setGravity(Gravity.CENTER);
     card.addView(title);
     sub = label("", 14, MUTED);
+    sub.setMinLines(2);
     sub.setGravity(Gravity.CENTER);
     card.addView(sub);
     stats = label("", 14, AQUA);
+    stats.setMinLines(2);
     stats.setGravity(Gravity.CENTER);
     card.addView(stats);
     if (!wide()) add(card);
@@ -258,8 +260,11 @@ public class Home extends Activity {
 
   void update() {
     if (tab != 0) return;
-    boolean on = Tunnel.connected;
-    title.setText(Tunnel.phase);
+    Tunnel service = Tunnel.current;
+    boolean on = Tunnel.connected && service != null && !service.switchNow;
+    boolean connecting = service != null && !on;
+    title.setText(
+        connecting ? (service.switchNow ? "Switching servers…" : "Connecting…") : Tunnel.phase);
     title.setTextColor(on ? AQUA : TEXT);
     long t = (SystemClock.elapsedRealtime() - Tunnel.started) / 1000;
     sub.setText(
@@ -269,7 +274,7 @@ public class Home extends Activity {
                 + Tunnel.endpoint
                 + "\n"
                 + String.format(Locale.US, "%02d:%02d:%02d", t / 3600, t / 60 % 60, t % 60)
-            : Tunnel.current == null ? "Ready when you are" : Tunnel.endpoint);
+            : connecting ? Tunnel.phase + "\n" + Tunnel.endpoint : "Ready when you are");
     stats.setText(
         on
             ? "↓ "
@@ -281,16 +286,19 @@ public class Home extends Activity {
                 + " transferred"
             : "↓ —     ↑ —");
     connect.setText(
-        Tunnel.current == null ? "Connect to " + flagged(Relay.country(p)) : "Disconnect");
+        service == null
+            ? "Connect to " + flagged(Relay.country(p))
+            : connecting ? "Cancel" : "Disconnect");
+    connect.setEnabled(true);
     int n = p.getStringSet("apps", Collections.emptySet()).size();
     info.setText(
         (n == 0 ? "All apps" : n + " selected apps")
             + "   ·   "
             + (p.getBoolean("retry", true) ? "Auto reconnect on" : "Manual reconnect")
             + "\n"
-            + (Tunnel.current == null
+            + (service == null
                 ? "Kill switch in Android VPN settings"
-                : Tunnel.current.isLockdownEnabled()
+                : service.isLockdownEnabled()
                     ? "Android kill switch on"
                     : "Android kill switch off"));
   }
@@ -303,18 +311,31 @@ public class Home extends Activity {
         }
       };
 
+  final Runnable statusUpdate = this::update;
+
+  void transition(String text) {
+    title.setText(text);
+    connect.setEnabled(false);
+    connect.setText(text);
+    h.removeCallbacks(tick);
+    h.postDelayed(tick, 1000);
+  }
+
   protected void onResume() {
     super.onResume();
+    Tunnel.onStatus = statusUpdate;
     h.post(tick);
   }
 
   protected void onPause() {
+    if (Tunnel.onStatus == statusUpdate) Tunnel.onStatus = null;
     h.removeCallbacks(tick);
     super.onPause();
   }
 
   void toggle() {
     if (Tunnel.current != null) {
+      transition("Disconnecting…");
       Tunnel.stop(this);
       return;
     }
@@ -344,6 +365,7 @@ public class Home extends Activity {
   }
 
   void start() {
+    transition("Connecting…");
     Tunnel.start(this, p.getString("server", null));
   }
 
@@ -579,7 +601,7 @@ public class Home extends Activity {
             "About and licenses",
             () ->
                 new AlertDialog.Builder(this)
-                    .setTitle("OCEAN VPN 0.1.3")
+                    .setTitle("OCEAN VPN 0.1.4")
                     .setMessage(
                         "Independent client for VPN Gate. Not affiliated with the University of"
                             + " Tsukuba. Uses OpenVPN for Android 0.7.69 native OpenVPN engine by"
@@ -594,7 +616,7 @@ public class Home extends Activity {
                                 new android.content.Intent(
                                     android.content.Intent.ACTION_VIEW,
                                     android.net.Uri.parse(
-                                        "https://github.com/RRSlider/OCEAN-VPN/tree/v0.1.3"))))
+                                        "https://github.com/RRSlider/OCEAN-VPN/tree/v0.1.4"))))
                     .show()));
   }
 

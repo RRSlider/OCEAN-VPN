@@ -4,7 +4,7 @@
 
 An independent Android client for volunteer [VPN Gate](https://www.vpngate.net/) relays. Choose a country, rank servers, save favorites, select apps and reconnect through another relay when a connection fails. The OpenVPN engine is included. OCEAN Browser is optional.
 
-**Experimental 0.1.3** · Android 11+ · ARM64 only. Tested on one Moto G7 Power running LineageOS. Other devices and 16 KB page sizes are unverified. No independent security audit.
+**Experimental 0.1.4** · Android 11+ · ARM64 only. Tested on one Moto G7 Power running LineageOS. Other devices and 16 KB page sizes are unverified. No independent security audit.
 
 ## Connect
 
@@ -17,7 +17,7 @@ An independent Android client for volunteer [VPN Gate](https://www.vpngate.net/)
 
 Automatic selection prefers UDP. Switch off **Prefer UDP** in Settings to try TCP first on the next connection. An explicit server selection takes priority. A failed UDP connection triggers a TCP attempt using advertised profiles in the same country. The IP may change. With retries enabled, the client can continue through additional relays. With retries disabled one TCP fallback is still allowed. Android Always-on can override the retry setting.
 
-The connection screen and Quick Settings show the active protocol. History records recent failures, including timeouts and failed country checks. UDP checks idle connections more frequently than TCP. Repeated failures increase the retry delay with a small randomized offset. A healthy TCP connection stays on TCP until a switch or reconnect.
+The connection screen and Quick Settings show the active protocol. History records recent failures, including timeouts and failed country checks. UDP checks idle connections more frequently than TCP. Repeated failures increase the retry delay with a small randomized offset. After UDP fails, a successful TCP fallback is preferred for five minutes on quick reconnects within the same country and network. A healthy TCP connection stays on TCP until a switch or reconnect.
 
 **Server ranking** uses favorites, latency where available, load and past results. Observed Mbps is a smoothed estimate from active download intervals on that endpoint, including tunnel overhead. Reported Mbps is the directory estimate. Neither guarantees future speed. No separate benchmark download runs automatically. TCP probes measure TCP only.
 
@@ -55,6 +55,6 @@ The result is out/OCEAN-VPN.apk. A different signing key prevents updating the p
 
 RRSlider’s code is under [GPL version 2](LICENSE) with [additional linking permission](assets/notices/OCEAN.txt). See [third-party notices](assets/notices/) for component terms and exceptions. The APK contains the same notices.
 
-The preparation script verifies [OpenVPN for Android 0.7.69](https://github.com/schwabe/ics-openvpn/releases/tag/v0.7.69) and extracts two unchanged ARM64 libraries. The [corresponding source archive](https://github.com/RRSlider/OCEAN-VPN/releases/download/v0.1.3/ics-openvpn-0.7.69-source.tar.gz) includes upstream commit f669267e2547fddca04d0bc699739137085eb633, build scripts, expanded submodules and their revisions in modules. OpenVPN core is c29ee42e48df0de5993f7b256829196e67e76006.
+The preparation script verifies [OpenVPN for Android 0.7.69](https://github.com/schwabe/ics-openvpn/releases/tag/v0.7.69) and extracts two unchanged ARM64 libraries. The [corresponding source archive](https://github.com/RRSlider/OCEAN-VPN/releases/download/v0.1.4/ics-openvpn-0.7.69-source.tar.gz) includes upstream commit f669267e2547fddca04d0bc699739137085eb633, build scripts, expanded submodules and their revisions in modules. OpenVPN core is c29ee42e48df0de5993f7b256829196e67e76006.
 
 For native development extract the archive, enter src and follow .github/workflows/build.yaml for UiOvpn23 with the NDK pinned in main/build.gradle.kts. Run ./gradlew assembleUiOvpn23Release -PicsopenvpnDebugSign=true with a local debug key. Copy libopenvpn.so and libovpnexec.so from the resulting APK’s lib/arm64-v8a directory into this checkout’s lib/ and run ./build.sh without prepare-engine.sh. Native rebuilds may differ from upstream binaries. Release testing used the verified upstream binaries.
