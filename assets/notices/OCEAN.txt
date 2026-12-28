@@ -1,0 +1,1 @@
+Copyright RRSlider. OCEAN VPN original code is licensed under GPL version 2 with additional permission to link with OpenSSL and LZO and distribute the linked combination. All other GPL conditions apply. Third-party components retain their respective terms in this directory.
