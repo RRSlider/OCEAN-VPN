@@ -13,6 +13,26 @@ final class Relay {
   String ip, country, code, id, config;
   int load, speed, reported, port;
   volatile int ms;
+  boolean udp;
+
+  String protocol() {
+    return udp ? "UDP" : "TCP";
+  }
+
+  String key() {
+    return ip + ":" + port + "/" + protocol();
+  }
+
+  int measured(SharedPreferences p) {
+    return p.getInt("kbps." + key(), 0);
+  }
+
+  String rate(SharedPreferences p) {
+    int v = measured(p);
+    return v == 0
+        ? (speed > 0 ? speed + " Mbps reported" : "Speed unknown")
+        : String.format(Locale.US, "%.1f Mbps observed", v / 1000.0);
+  }
 
   static SharedPreferences prefs(Context c) {
     return c.getSharedPreferences("vpn", 0);
@@ -66,7 +86,7 @@ final class Relay {
     for (String line : raw.split("\n")) {
       try {
         Relay r = parse(line.trim());
-        if (r != null && seen.add(r.ip)) list.add(r);
+        if (r != null && seen.add(r.key())) list.add(r);
       } catch (Exception ignored) {
       }
     }
@@ -99,15 +119,18 @@ final class Relay {
     String cfg = new String(Base64.getDecoder().decode(a[14]), "UTF-8").replace("\r", "");
     Matcher rem =
         Pattern.compile("(?m)^remote " + Pattern.quote(r.ip) + " ([0-9]{1,5}) *$").matcher(cfg);
-    if (!rem.find()
-        || !cfg.contains("proto tcp")
-        || !cfg.contains("auth SHA1")
-        || !cfg.contains("AES-128-CBC")) return null;
+    Matcher proto = Pattern.compile("(?m)^proto[ \\t]+(udp|tcp|tcp-client)[ \\t]*$").matcher(cfg);
+    if (!proto.find()) return null;
+    r.udp = proto.group(1).equals("udp");
+    if (proto.find() || !rem.find() || !cfg.contains("auth SHA1") || !cfg.contains("AES-128-CBC"))
+      return null;
     r.port = Integer.parseInt(rem.group(1));
     if (r.port < 1 || r.port > 65535) return null;
     StringBuilder text =
         new StringBuilder(
-            "client\ndev tun\nproto tcp-client\nnobind\nremote "
+            "client\ndev tun\nproto "
+                + (r.udp ? "udp4" : "tcp-client")
+                + "\nnobind\nremote "
                 + r.ip
                 + " "
                 + r.port
@@ -120,8 +143,9 @@ final class Relay {
                 + "connect-retry-max 1\n"
                 + "connect-timeout 7\n"
                 + "hand-window 15\n"
-                + "ping 8\n"
-                + "ping-exit 30\n"
+                + "pull-filter ignore ping\n"
+                + (r.udp ? "ping 6\n" : "ping 12\n")
+                + (r.udp ? "ping-exit 24\n" : "ping-exit 48\n")
                 + "verb 3\n");
     for (String k : new String[] {"ca", "cert", "key"}) {
       Matcher m =
@@ -141,7 +165,7 @@ final class Relay {
   }
 
   void probe(Network n) {
-    if (n == null) return;
+    if (udp || n == null) return;
     try (Socket s = n.getSocketFactory().createSocket()) {
       long t = System.nanoTime();
       s.connect(new InetSocketAddress(ip, port), 2200);
@@ -152,10 +176,10 @@ final class Relay {
   }
 
   int score(SharedPreferences p) {
-    int fails = p.getInt("fail." + ip, 0), ok = p.getInt("ok." + ip, 0);
+    int fails = p.getInt("fail." + key(), 0), ok = p.getInt("ok." + key(), 0);
     return (ms < 0 ? 9000 : ms == 0 ? 300 + reported : ms)
         + Math.min(300, load * 3)
-        - Math.min(240, speed / 2)
+        - Math.min(240, measured(p) > 0 ? measured(p) / 100 : speed / 3)
         + Math.min(500, fails * 120)
         - Math.min(120, ok * 35)
         - (p.getBoolean("fav." + ip, false) ? 250 : 0);

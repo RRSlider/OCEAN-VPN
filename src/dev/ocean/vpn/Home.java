@@ -108,6 +108,18 @@ public class Home extends Activity {
     render();
   }
 
+  String flagged(String code) {
+    String country = name(code);
+    if (!code.matches("[A-Z]{2}") || country.equals(code)) return country;
+    int base = 0x1F1E6 - 'A';
+    String flag =
+        new StringBuilder()
+            .appendCodePoint(base + code.charAt(0))
+            .appendCodePoint(base + code.charAt(1))
+            .toString();
+    return new android.graphics.Paint().hasGlyph(flag) ? flag + "  " + country : country;
+  }
+
   String name(String code) {
     return new Locale("", code).getDisplayCountry(Locale.ENGLISH);
   }
@@ -193,7 +205,7 @@ public class Home extends Activity {
     String country = Relay.country(p);
     pair(
         button(
-            name(country)
+            flagged(country)
                 + "   ·   "
                 + (p.getString("server", "").isEmpty() ? "Automatic" : p.getString("server", "")),
             () -> {
@@ -252,7 +264,7 @@ public class Home extends Activity {
     long t = (SystemClock.elapsedRealtime() - Tunnel.started) / 1000;
     sub.setText(
         on
-            ? name(Tunnel.exit)
+            ? flagged(Tunnel.exit)
                 + " · "
                 + Tunnel.endpoint
                 + "\n"
@@ -268,7 +280,8 @@ public class Home extends Activity {
                 + bytes(Tunnel.rx + Tunnel.tx)
                 + " transferred"
             : "↓ —     ↑ —");
-    connect.setText(Tunnel.current == null ? "Connect to " + name(Relay.country(p)) : "Disconnect");
+    connect.setText(
+        Tunnel.current == null ? "Connect to " + flagged(Relay.country(p)) : "Disconnect");
     int n = p.getStringSet("apps", Collections.emptySet()).size();
     info.setText(
         (n == 0 ? "All apps" : n + " selected apps")
@@ -361,8 +374,8 @@ public class Home extends Activity {
                     fetching = false;
                     note =
                         result.isEmpty()
-                            ? "Ranked by delay, estimated speed, load, favorites and connection"
-                                  + " history."
+                            ? "Observed speeds come from your traffic. Other speeds are relay"
+                                + " estimates."
                             : result;
                     if (tab == 1 && !isDestroyed()) render();
                   });
@@ -373,12 +386,13 @@ public class Home extends Activity {
   void servers() {
     if (note.isEmpty()
         && (Relay.all.isEmpty()
-            || Relay.ranked(p, Relay.country(p)).stream().anyMatch(r -> r.ms == 0))) load(false);
+            || Relay.ranked(p, Relay.country(p)).stream().anyMatch(r -> !r.udp && r.ms == 0)))
+      load(false);
     String code = Relay.country(p);
-    pair(button(name(code) + "   ▾", this::countries), star("country." + code, name(code)));
+    pair(button(flagged(code) + "   ▾", this::countries), star("country." + code, name(code)));
     add(
         button(
-            "Refresh and test response times",
+            "Refresh and test TCP latency",
             () -> {
               load(true);
               render();
@@ -386,8 +400,7 @@ public class Home extends Activity {
     add(
         label(
             note.isEmpty()
-                ? "Ranked by measured delay, reported speed, load, favorites and connection"
-                      + " history. Speeds are estimates."
+                ? "Observed speeds come from your traffic. Other speeds are relay estimates."
                 : note,
             13,
             MUTED));
@@ -397,15 +410,18 @@ public class Home extends Activity {
       add(label("No compatible servers here. Select a different country or refresh.", 14, MUTED));
     for (Relay r : rows) {
       String text =
-          r.ip
-              + "  ·  "
-              + (r.ms < 0 ? "No response" : r.ms == 0 ? "Untested" : r.ms + " ms")
+          r.protocol()
+              + " · "
+              + r.ip
+              + ":"
+              + r.port
+              + (r.udp || r.ms == 0 ? "" : r.ms < 0 ? " · Offline" : " · " + r.ms + " ms")
               + "\n"
-              + r.speed
-              + " Mbps   ·   "
+              + r.rate(p)
+              + " · "
               + r.load
-              + " users";
-      TextView server = button(text, () -> choose(r.ip));
+              + " online";
+      TextView server = button(text, () -> choose(r.key()));
       server.setTextSize(14);
       server.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
       pair(server, star("fav." + r.ip, r.ip));
@@ -425,7 +441,7 @@ public class Home extends Activity {
     String[] items = new String[keys.size()];
     for (int i = 0; i < items.length; i++) {
       String k = keys.get(i);
-      items[i] = (p.getBoolean("country." + k, false) ? "★  " : "") + name(k);
+      items[i] = (p.getBoolean("country." + k, false) ? "★  " : "") + flagged(k);
     }
     new AlertDialog.Builder(this)
         .setTitle("Country")
@@ -476,6 +492,18 @@ public class Home extends Activity {
 
   void settings() {
     add(label("Connection", 24, TEXT));
+    Switch udp = new Switch(this);
+    udp.setText("Prefer UDP · TCP fallback");
+    udp.setTextColor(TEXT);
+    udp.setChecked(p.getBoolean("udp", true));
+    udp.setMinHeight(dp(54));
+    udp.setOnCheckedChangeListener((b, on) -> p.edit().putBoolean("udp", on).apply());
+    add(udp);
+    add(
+        label(
+            "Off prefers TCP. A selected server goes first. Changes apply next time you connect.",
+            13,
+            MUTED));
     Switch retry = new Switch(this);
     retry.setText("Auto reconnect and switch servers");
     retry.setTextColor(TEXT);
@@ -485,7 +513,8 @@ public class Home extends Activity {
     add(retry);
     add(
         label(
-            "Reconnects stay within the chosen country. The selected relay is tried first.",
+            "Retries stay in the selected country. One TCP fallback is allowed even with retries"
+                + " off.",
             13,
             MUTED));
     add(button("Choose apps", this::apps));
@@ -540,9 +569,9 @@ public class Home extends Activity {
             MUTED));
     add(
         label(
-            "Server rankings use TCP connection time. Directory and speed probes use the underlying"
-                + " network. Exit checks use ipinfo.io and connection checks use Google through the"
-                + " tunnel.",
+            "Speed estimates use relay reports or observed tunnel traffic. Directory and TCP probes"
+                + " use the underlying network. Exit checks use ipinfo.io and connection checks use"
+                + " Google through the tunnel. Missing relay DNS falls back to Cloudflare.",
             13,
             MUTED));
     add(
@@ -550,7 +579,7 @@ public class Home extends Activity {
             "About and licenses",
             () ->
                 new AlertDialog.Builder(this)
-                    .setTitle("OCEAN VPN 0.1.2")
+                    .setTitle("OCEAN VPN 0.1.3")
                     .setMessage(
                         "Independent client for VPN Gate. Not affiliated with the University of"
                             + " Tsukuba. Uses OpenVPN for Android 0.7.69 native OpenVPN engine by"
@@ -558,7 +587,14 @@ public class Home extends Activity {
                             + " OpenSSL exception.\n\n"
                             + "https://github.com/schwabe/ics-openvpn\n"
                             + "https://www.vpngate.net/en/about_abuse.aspx")
-                    .setPositiveButton("Source and licenses", (d, w) -> startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/RRSlider/OCEAN-VPN/tree/v0.1.2"))))
+                    .setPositiveButton(
+                        "Source and licenses",
+                        (d, w) ->
+                            startActivity(
+                                new android.content.Intent(
+                                    android.content.Intent.ACTION_VIEW,
+                                    android.net.Uri.parse(
+                                        "https://github.com/RRSlider/OCEAN-VPN/tree/v0.1.3"))))
                     .show()));
   }
 
