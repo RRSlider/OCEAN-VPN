@@ -113,6 +113,14 @@ public final class Tunnel extends VpnService {
     }
     running = true;
     current = this;
+    getSystemService(ConnectivityManager.class)
+        .registerNetworkCallback(
+            new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build(),
+            monitor,
+            main);
     String provider = Profiles.selected(p);
     activeProvider = provider;
     country = Profiles.country(p, provider);
@@ -169,6 +177,43 @@ public final class Tunnel extends VpnService {
     }
   }
 
+  volatile Network underlay;
+  volatile boolean handoff;
+
+  static boolean changed(Object previous, Object next) {
+    return previous != null && !previous.equals(next);
+  }
+
+  final Runnable reconsider =
+      () -> {
+        if (!running
+            || !connected
+            || switchNow
+            || handoff
+            || (!p.getBoolean("retry", true) && !isAlwaysOn())) return;
+        Network now = Relay.physical(this);
+        if (changed(underlay, now)) {
+          handoff = true;
+          state(now == null ? "Waiting for network" : "Network changed · reconnecting");
+          interruptEngine();
+        }
+      };
+  final ConnectivityManager.NetworkCallback monitor =
+      new ConnectivityManager.NetworkCallback() {
+        void update() {
+          main.removeCallbacks(reconsider);
+          main.postDelayed(reconsider, 900);
+        }
+
+        public void onLost(Network n) {
+          update();
+        }
+
+        public void onCapabilitiesChanged(Network n, NetworkCapabilities caps) {
+          update();
+        }
+      };
+
   void switchServer() {
     if (!connected || switchNow) return;
     switchNow = true;
@@ -179,6 +224,8 @@ public final class Tunnel extends VpnService {
   synchronized void shutdown() {
     if (!running) return;
     running = false;
+    getSystemService(ConnectivityManager.class).unregisterNetworkCallback(monitor);
+    main.removeCallbacks(reconsider);
     if (connected) history("Disconnected");
     connected = false;
     current = null;
@@ -225,6 +272,8 @@ public final class Tunnel extends VpnService {
         return;
       }
       if (!running) return;
+      handoff = false;
+      underlay = Relay.physical(this);
       relay = selected;
       endpoint = Profiles.label(p, id);
       transport = relay.protocol();
@@ -249,6 +298,10 @@ public final class Tunnel extends VpnService {
       if (!running) return;
       if (connected) failures = 0;
       connected = false;
+      if (handoff) {
+        history("Network changed");
+        continue;
+      }
       history(problem.isEmpty() ? "Connection ended" : problem);
       String backup = p.getString("backup." + primary, "");
       if (id.equals(primary)
@@ -430,6 +483,8 @@ public final class Tunnel extends VpnService {
         lastSaved = 0;
         rate = 0;
         lastSample = 0;
+        handoff = false;
+        underlay = physical;
         relay = next;
         tried.add(next.key());
         endpoint = next.ip;
@@ -449,6 +504,14 @@ public final class Tunnel extends VpnService {
           server = null;
         }
         if (!running) return;
+        if (handoff) {
+          connected = false;
+          history("Network changed");
+          tried.clear();
+          rounds = 0;
+          fallback = false;
+          continue;
+        }
         if (!switchNow) {
           fallback = next.udp || (usingFallback && !connected);
           if (problem.isEmpty()) problem = "Connection dropped";
@@ -721,6 +784,7 @@ public final class Tunnel extends VpnService {
 
   void verify(java.util.function.BooleanSupplier alive, Runnable stop) {
     ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+    long nextExit = 0;
     int errors = 0;
     while (running && alive.getAsBoolean()) {
       try {
@@ -729,7 +793,7 @@ public final class Tunnel extends VpnService {
         NetworkCapabilities caps = cm.getNetworkCapabilities(vpn);
         if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
           throw new IOException();
-        if (connected) {
+        if (connected && SystemClock.elapsedRealtime() < nextExit) {
           java.net.HttpURLConnection check =
               (java.net.HttpURLConnection)
                   vpn.openConnection(
@@ -745,11 +809,14 @@ public final class Tunnel extends VpnService {
             check.disconnect();
           }
           errors = 0;
-          SystemClock.sleep(45000);
+          SystemClock.sleep(Math.min(45000, Math.max(0, nextExit - SystemClock.elapsedRealtime())));
           continue;
         }
         String code = Relay.fetch(vpn, "https://ipinfo.io/country", 100).trim();
         if (!running || !alive.getAsBoolean()) return;
+        if (!code.matches("[A-Z]{2}")) throw new IOException();
+        if (connected) Log.i("OceanVPN", "Periodic exit checked");
+        nextExit = SystemClock.elapsedRealtime() + (connected ? 300000 : 60000);
         if (!country.equals(code)) {
           failed("Country mismatch");
           stop.run();

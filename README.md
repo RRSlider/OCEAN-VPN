@@ -4,9 +4,11 @@
 
 An independent Android client for volunteer [VPN Gate](https://www.vpngate.net/) relays. Choose a country, rank servers, save favorites, select apps and reconnect through another relay when a connection fails. The OpenVPN engine is included. OCEAN Browser is optional.
 
-**Experimental 0.2.0** · Android 11+ · ARM64 only. Tested on one Moto G7 Power running LineageOS. Other devices and 16 KB page sizes are unverified. No independent security audit.
+**Experimental 0.2.1** · Android 11+ · ARM64 only. Tested on one Moto G7 Power running LineageOS. Other devices and 16 KB page sizes are unverified. No independent security audit.
 
 VPN Gate remains the default and needs no account. You can also [import a WireGuard or OpenVPN profile](PROFILES.md). The app includes both engines. You supply your own trusted configuration. A backup provider is optional.
+
+With automatic reconnect enabled, OCEAN watches validated networks and prefers Wi-Fi when choosing the physical network. It reconnects when the connection changes. The exit country is checked at connection, after about a minute and then about every five minutes through ipinfo.io. A mismatch stops the session. Traffic may flow between checks.
 
 ## Connect
 
@@ -58,7 +60,7 @@ The result is out/OCEAN-VPN.apk. A different signing key prevents updating the p
 
 RRSlider’s code is under [GPL version 2](LICENSE) with [additional linking permission](assets/notices/OCEAN.txt). See [third-party notices](assets/notices/) for component terms and exceptions. The APK contains the same notices.
 
-The preparation script verifies [OpenVPN for Android 0.7.69](https://github.com/schwabe/ics-openvpn/releases/tag/v0.7.69) and extracts two unchanged ARM64 libraries. The [corresponding source archive](https://github.com/RRSlider/OCEAN-VPN/releases/download/v0.2.0/ics-openvpn-0.7.69-source.tar.gz) includes upstream commit f669267e2547fddca04d0bc699739137085eb633, build scripts, expanded submodules and their revisions in modules. OpenVPN core is c29ee42e48df0de5993f7b256829196e67e76006.
+The preparation script verifies [OpenVPN for Android 0.7.69](https://github.com/schwabe/ics-openvpn/releases/tag/v0.7.69) and extracts two unchanged ARM64 libraries. The [corresponding source archive](https://github.com/RRSlider/OCEAN-VPN/releases/download/v0.2.1/ics-openvpn-0.7.69-source.tar.gz) includes upstream commit f669267e2547fddca04d0bc699739137085eb633, build scripts, expanded submodules and their revisions in modules. OpenVPN core is c29ee42e48df0de5993f7b256829196e67e76006.
 
 For native development extract the archive, enter src and follow .github/workflows/build.yaml for UiOvpn23 with the NDK pinned in main/build.gradle.kts. Run ./gradlew assembleUiOvpn23Release -PicsopenvpnDebugSign=true with a local debug key. Copy libopenvpn.so and libovpnexec.so from the resulting APK’s lib/arm64-v8a directory into this checkout’s lib/ and run ./build.sh without prepare-engine.sh. Native rebuilds may differ from upstream binaries. Release testing used the verified upstream binaries.
 

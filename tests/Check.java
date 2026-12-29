@@ -5,6 +5,7 @@ import java.util.Base64;
 
 public class Check {
   public static void main(String[] args) throws Exception {
+    if (android.os.Looper.getMainLooper() == null) android.os.Looper.prepareMainLooper();
     byte[] b = new byte[32];
     new SecureRandom().nextBytes(b);
     String k = Base64.getEncoder().encodeToString(b);
@@ -20,6 +21,19 @@ public class Check {
     if (!r.wg.config(java.net.InetAddress.getByName(r.ip)).contains("endpoint=192.0.2.1:51820"))
       throw new AssertionError();
     System.out.println("WireGuard full route parsed");
+    if (!Tunnel.changed("wifi", "cell")
+        || !Tunnel.changed("cell", "wifi")
+        || Tunnel.changed("wifi", "wifi")
+        || !Tunnel.changed("wifi", null)) throw new AssertionError();
+    System.out.println("Simulated transport decisions passed");
+    try {
+      Profiles.parse(wg.replace("0.0.0.0/0", "10.0.0.0/8"));
+      throw new AssertionError();
+    } catch (WireProfile.Invalid e) {
+      if (!e.getMessage().contains("AllowedIPs") || e.getMessage().contains(k))
+        throw new AssertionError();
+      System.out.println("Safe route diagnostic passed");
+    }
     for (String bad :
         new String[] {
           wg + "[Peer]\n",

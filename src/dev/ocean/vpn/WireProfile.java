@@ -7,6 +7,16 @@ import java.net.*;
 import java.util.*;
 
 final class WireProfile {
+  static final class Invalid extends java.io.IOException {
+    Invalid(String message) {
+      super(message);
+    }
+  }
+
+  static void expect(boolean valid, String message) throws Invalid {
+    if (!valid) throw new Invalid(message);
+  }
+
   String host, address, keys;
   int port, mtu, keep, listen;
   final List<String> dns = new ArrayList<>();
@@ -19,8 +29,15 @@ final class WireProfile {
   }
 
   private static String key(String value) throws Exception {
-    byte[] data = Base64.getDecoder().decode(value);
-    require(data.length == 32 && !Arrays.equals(data, new byte[32]));
+    byte[] data;
+    try {
+      data = Base64.getDecoder().decode(value);
+    } catch (IllegalArgumentException e) {
+      throw new Invalid("Check the Base64 encoding of your WireGuard keys.");
+    }
+    expect(
+        data.length == 32 && !Arrays.equals(data, new byte[32]),
+        "WireGuard keys must contain 32 bytes and cannot be all zero.");
     String digits = "0123456789abcdef";
     StringBuilder hex = new StringBuilder();
     for (byte b : data) hex.append(digits.charAt((b & 255) >> 4)).append(digits.charAt(b & 15));
@@ -40,19 +57,21 @@ final class WireProfile {
         continue;
       }
       if (s.equals("[Peer]")) {
-        require(section == 1);
+        expect(section == 1, "Use exactly one Peer after Interface.");
         section++;
         continue;
       }
       String[] pair = s.split("=", 2);
       require(section > 0 && pair.length == 2);
       String k = pair[0].trim().toLowerCase(Locale.ROOT);
-      require(
+      expect(
           k.matches(
               section == 1
                   ? "privatekey|address|dns|mtu|listenport"
-                  : "publickey|endpoint|allowedips|persistentkeepalive|presharedkey"));
-      require(fields.put(k, pair[1].trim()) == null);
+                  : "publickey|endpoint|allowedips|persistentkeepalive|presharedkey"),
+          "Unsupported WireGuard option. Remove scripts and app-specific directives.");
+      expect(
+          fields.put(k, pair[1].trim()) == null, "Combine repeated WireGuard fields on one line.");
     }
     require(
         fields
@@ -70,7 +89,7 @@ final class WireProfile {
         w.address = a.getHostAddress();
       }
     }
-    require(w.address != null);
+    expect(w.address != null, "Add an IPv4 address under Interface.");
     if (fields.containsKey("dns"))
       for (String item : fields.get("dns").split(",", -1)) {
         InetAddress d = InetAddresses.parseNumericAddress(item.trim());
@@ -79,21 +98,29 @@ final class WireProfile {
       }
     Set<String> routes = new HashSet<>();
     for (String item : fields.get("allowedips").split(",", -1)) routes.add(item.trim());
-    require(routes.remove("0.0.0.0/0"));
+    expect(routes.remove("0.0.0.0/0"), "WireGuard requires 0.0.0.0/0 in AllowedIPs.");
     routes.remove("::/0");
-    require(routes.isEmpty());
+    expect(routes.isEmpty(), "Only full-tunnel routes are supported.");
     String ep = fields.get("endpoint");
     int colon = ep.lastIndexOf(':');
-    require(colon > 0);
+    expect(colon > 0, "Include a host and port in Endpoint.");
     w.host = ep.substring(0, colon);
     if (w.host.startsWith("[") && w.host.endsWith("]")) {
       w.host = w.host.substring(1, w.host.length() - 1);
       require(InetAddresses.parseNumericAddress(w.host) instanceof Inet6Address);
     } else require(w.host.length() <= 253 && w.host.matches("[A-Za-z0-9.-]+"));
-    w.port = number(ep.substring(colon + 1), 1, 65535);
+    try {
+      w.port = number(ep.substring(colon + 1), 1, 65535);
+    } catch (IllegalArgumentException e) {
+      throw new Invalid("Endpoint port must be 1–65535.");
+    }
     w.keep = number(fields.getOrDefault("persistentkeepalive", "0"), 0, 65535);
     w.listen = number(fields.getOrDefault("listenport", "0"), 0, 65535);
-    w.mtu = number(fields.getOrDefault("mtu", "1280"), 1280, 1500);
+    try {
+      w.mtu = number(fields.getOrDefault("mtu", "1280"), 1280, 1500);
+    } catch (IllegalArgumentException e) {
+      throw new Invalid("Use a WireGuard MTU of 1280–1500.");
+    }
     w.keys =
         "private_key="
             + key(fields.get("privatekey"))

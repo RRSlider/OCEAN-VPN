@@ -48,14 +48,18 @@ final class Relay {
 
   static Network physical(Context c) {
     ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
+    Network candidate = null;
     for (Network n : cm.getAllNetworks()) {
       NetworkCapabilities cap = cm.getNetworkCapabilities(n);
       if (cap != null
           && cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
           && cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-          && cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return n;
+          && cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+        if (cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return n;
+        if (candidate == null) candidate = n;
+      }
     }
-    return null;
+    return candidate;
   }
 
   static String fetch(Network n, String url, int limit) throws Exception {
@@ -63,8 +67,8 @@ final class Relay {
     HttpsURLConnection c =
         (HttpsURLConnection) n.openConnection(new URL(url), java.net.Proxy.NO_PROXY);
     c.setInstanceFollowRedirects(false);
-    c.setConnectTimeout(9000);
-    c.setReadTimeout(14000);
+    c.setConnectTimeout(limit > 100 ? 5000 : 9000);
+    c.setReadTimeout(limit > 100 ? 8000 : 14000);
     try {
       if (c.getResponseCode() != 200) throw new IOException();
       try (InputStream in = c.getInputStream()) {
@@ -80,24 +84,30 @@ final class Relay {
   static volatile List<Relay> all = Collections.emptyList();
   static volatile long loaded;
 
-  static synchronized List<Relay> refresh(Context c, boolean force) throws Exception {
+  static final Object directoryLock = new Object();
+
+  static List<Relay> refresh(Context c, boolean force) throws Exception {
     if (!force && !all.isEmpty() && android.os.SystemClock.elapsedRealtime() - loaded < 600000)
       return all;
-    Network n = physical(c);
-    String raw = fetch(n, "https://www.vpngate.net/api/iphone/", 4000000);
-    List<Relay> list = new ArrayList<>();
-    Set<String> seen = new HashSet<>();
-    for (String line : raw.split("\n")) {
-      try {
-        Relay r = parse(line.trim());
-        if (r != null && seen.add(r.key())) list.add(r);
-      } catch (Exception ignored) {
+    long request = android.os.SystemClock.elapsedRealtime();
+    synchronized (directoryLock) {
+      if (!all.isEmpty() && loaded >= request) return all;
+      Network n = physical(c);
+      String raw = fetch(n, "https://www.vpngate.net/api/iphone/", 4000000);
+      List<Relay> list = new ArrayList<>();
+      Set<String> seen = new HashSet<>();
+      for (String line : raw.split("\n")) {
+        try {
+          Relay r = parse(line.trim());
+          if (r != null && seen.add(r.key())) list.add(r);
+        } catch (Exception ignored) {
+        }
       }
+      if (list.isEmpty()) throw new IOException("No supported profiles");
+      all = Collections.unmodifiableList(list);
+      loaded = android.os.SystemClock.elapsedRealtime();
+      return all;
     }
-    if (list.isEmpty()) throw new IOException("No supported profiles");
-    all = Collections.unmodifiableList(list);
-    loaded = android.os.SystemClock.elapsedRealtime();
-    return all;
   }
 
   static Relay parse(String line) throws Exception {
@@ -172,7 +182,7 @@ final class Relay {
     if (udp || n == null) return;
     try (Socket s = n.getSocketFactory().createSocket()) {
       long t = System.nanoTime();
-      s.connect(new InetSocketAddress(ip, port), 2200);
+      s.connect(new InetSocketAddress(ip, port), 1500);
       ms = Math.max(1, (int) ((System.nanoTime() - t) / 1000000));
     } catch (Exception e) {
       ms = -1;
@@ -207,7 +217,7 @@ final class Relay {
     for (Relay r : rows) ex.submit(() -> r.probe(n));
     ex.shutdown();
     try {
-      ex.awaitTermination(12, TimeUnit.SECONDS);
+      if (!ex.awaitTermination(5, TimeUnit.SECONDS)) ex.shutdownNow();
     } catch (InterruptedException e) {
       ex.shutdownNow();
     }

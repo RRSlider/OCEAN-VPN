@@ -339,6 +339,8 @@ public class Home extends Activity {
                     () -> {
                       if (!isDestroyed()) profileForm(source, parsed);
                     });
+              } catch (WireProfile.Invalid e) {
+                h.post(() -> toast(e.getMessage()));
               } catch (Exception e) {
                 h.post(
                     () ->
@@ -505,7 +507,7 @@ public class Home extends Activity {
                         .replace("Missing profile", "Off")
                     + " · Check your provider’s privacy policy."
                 : "VPN Gate uses volunteer servers and logs connection details and packet headers."
-                      + " Avoid sensitive traffic.",
+                    + " Avoid sensitive traffic.",
             13,
             MUTED));
     update();
@@ -829,9 +831,9 @@ public class Home extends Activity {
         label(
             !gate
                 ? "Personal profiles retry only the selected profile and its explicitly chosen"
-                      + " backup."
+                    + " backup."
                 : "Retries stay in the selected country. One TCP fallback is allowed even with"
-                      + " retries off.",
+                    + " retries off.",
             13,
             MUTED));
     add(button("Choose apps", this::apps));
@@ -896,7 +898,7 @@ public class Home extends Activity {
             "About and licenses",
             () ->
                 new AlertDialog.Builder(this)
-                    .setTitle("OCEAN VPN 0.2.0")
+                    .setTitle("OCEAN VPN 0.2.1")
                     .setMessage(
                         "Independent client for VPN Gate. Not affiliated with the University of"
                             + " Tsukuba. Uses OpenVPN for Android 0.7.69 native OpenVPN engine by"
