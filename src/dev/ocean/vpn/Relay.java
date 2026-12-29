@@ -11,11 +11,15 @@ import javax.net.ssl.HttpsURLConnection;
 
 final class Relay {
   String ip, country, code, id, config;
+  boolean personal, auth;
+  String user = "", secret = "";
+  WireProfile wg;
   int load, speed, reported, port;
   volatile int ms;
   boolean udp;
 
   String protocol() {
+    if (wg != null) return "WireGuard";
     return udp ? "UDP" : "TCP";
   }
 

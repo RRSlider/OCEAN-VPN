@@ -4,14 +4,16 @@
 
 An independent Android client for volunteer [VPN Gate](https://www.vpngate.net/) relays. Choose a country, rank servers, save favorites, select apps and reconnect through another relay when a connection fails. The OpenVPN engine is included. OCEAN Browser is optional.
 
-**Experimental 0.1.4** · Android 11+ · ARM64 only. Tested on one Moto G7 Power running LineageOS. Other devices and 16 KB page sizes are unverified. No independent security audit.
+**Experimental 0.2.0** · Android 11+ · ARM64 only. Tested on one Moto G7 Power running LineageOS. Other devices and 16 KB page sizes are unverified. No independent security audit.
+
+VPN Gate remains the default and needs no account. You can also [import a WireGuard or OpenVPN profile](PROFILES.md). The app includes both engines. You supply your own trusted configuration. A backup provider is optional.
 
 ## Connect
 
 1. Install the APK, read the relay disclosure and choose a location. Japan is the initial selection.
 2. Tap Connect and approve Android’s VPN prompt. This can replace an existing VPN. Wait for Connected and check the exit country.
 3. In Settings choose Add Quick Settings tile, or edit Android’s tile panel manually. Tap the tile to disconnect or connect. Unlock the phone if prompted.
-4. To use [OCEAN Browser](https://github.com/RRSlider/OCEAN) 0.7.6, include it in the VPN’s app selection. In Browser choose Settings → VPN settings → Open OCEAN VPN. Return after connecting.
+4. OCEAN Browser works independently. To route it through this VPN, include it in the app selection.
 
 ## Transport and recovery
 
@@ -37,7 +39,7 @@ Independent project. No affiliation with the University of Tsukuba, VPN Gate or 
 
 ## Build from this checkout
 
-Use Bash, JDK 17, Python 3, curl, unzip, sha256sum and Android SDK platform 35 with build-tools 35.0.0. Set ANDROID_HOME. Use a new private signing key outside the checkout. For example, use the same password for the key and keystore.
+Use Go 1.27.5, Bash, JDK 17, Python 3, curl, unzip, sha256sum and Android SDK platform 35 with build-tools 35.0.0. Set ANDROID_HOME. Use a new private signing key outside the checkout. For example, use the same password for the key and keystore.
 
 ```bash
 export OCEAN_KEYSTORE="$HOME/ocean-local.jks"
@@ -45,6 +47,7 @@ keytool -genkeypair -keystore "$OCEAN_KEYSTORE" -alias local -keyalg RSA -keysiz
 read -rsp "Keystore password " OCEAN_KEYSTORE_PASSWORD
 export OCEAN_KEYSTORE_PASSWORD
 ./prepare-engine.sh
+./prepare-wireguard.sh
 ./build.sh
 unset OCEAN_KEYSTORE_PASSWORD
 ```
@@ -55,6 +58,8 @@ The result is out/OCEAN-VPN.apk. A different signing key prevents updating the p
 
 RRSlider’s code is under [GPL version 2](LICENSE) with [additional linking permission](assets/notices/OCEAN.txt). See [third-party notices](assets/notices/) for component terms and exceptions. The APK contains the same notices.
 
-The preparation script verifies [OpenVPN for Android 0.7.69](https://github.com/schwabe/ics-openvpn/releases/tag/v0.7.69) and extracts two unchanged ARM64 libraries. The [corresponding source archive](https://github.com/RRSlider/OCEAN-VPN/releases/download/v0.1.4/ics-openvpn-0.7.69-source.tar.gz) includes upstream commit f669267e2547fddca04d0bc699739137085eb633, build scripts, expanded submodules and their revisions in modules. OpenVPN core is c29ee42e48df0de5993f7b256829196e67e76006.
+The preparation script verifies [OpenVPN for Android 0.7.69](https://github.com/schwabe/ics-openvpn/releases/tag/v0.7.69) and extracts two unchanged ARM64 libraries. The [corresponding source archive](https://github.com/RRSlider/OCEAN-VPN/releases/download/v0.2.0/ics-openvpn-0.7.69-source.tar.gz) includes upstream commit f669267e2547fddca04d0bc699739137085eb633, build scripts, expanded submodules and their revisions in modules. OpenVPN core is c29ee42e48df0de5993f7b256829196e67e76006.
 
 For native development extract the archive, enter src and follow .github/workflows/build.yaml for UiOvpn23 with the NDK pinned in main/build.gradle.kts. Run ./gradlew assembleUiOvpn23Release -PicsopenvpnDebugSign=true with a local debug key. Copy libopenvpn.so and libovpnexec.so from the resulting APK’s lib/arm64-v8a directory into this checkout’s lib/ and run ./build.sh without prepare-engine.sh. Native rebuilds may differ from upstream binaries. Release testing used the verified upstream binaries.
+
+The WireGuard engine uses [wireguard-go](https://github.com/WireGuard/wireguard-go/tree/f333402bd9cb) under MIT with Go and Go module notices in [wireguard.txt](assets/notices/wireguard.txt). The adapter is in wire/. The preparation script verifies module checksums through Go and builds for Android ARM64. The release includes wireguard-source.tar.gz with the adapter and vendored dependencies. For an offline engine build, extract that archive over the checkout and use -mod=vendor in prepare-wireguard.sh. Vendored builds have different embedded module metadata.

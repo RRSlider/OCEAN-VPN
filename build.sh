@@ -10,7 +10,7 @@ python3 - <<'PY'
 import zipfile
 with zipfile.ZipFile('out/test.apk','a',zipfile.ZIP_DEFLATED) as z:
  z.write('out/dex/classes.dex','classes.dex')
- for n in ['libovpnexec.so','libopenvpn.so']:z.write('lib/'+n,'lib/arm64-v8a/'+n)
+ for n in ['libovpnexec.so','libopenvpn.so','liboceanwg.so']:z.write('lib/'+n,'lib/arm64-v8a/'+n)
 PY
 "$B/zipalign" -f 4 out/test.apk out/aligned.apk
 "$B/apksigner" sign --ks "$OCEAN_KEYSTORE" --ks-pass env:OCEAN_KEYSTORE_PASSWORD --out out/OCEAN-VPN.apk out/aligned.apk 2>out/sign.log

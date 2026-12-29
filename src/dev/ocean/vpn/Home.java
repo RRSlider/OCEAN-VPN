@@ -170,6 +170,272 @@ public class Home extends Activity {
     if (tab == 3) settings();
   }
 
+  void providers() {
+    LinearLayout list = column();
+    ScrollView scroll = new ScrollView(this);
+    scroll.addView(list);
+    list.setPadding(dp(16), dp(12), dp(16), dp(12));
+    AlertDialog dialog =
+        new AlertDialog.Builder(this)
+            .setTitle("VPN provider")
+            .setView(scroll)
+            .setNegativeButton("Close", null)
+            .create();
+    String active = Profiles.selected(p);
+    list.addView(
+        label(
+            "VPN Gate works without an account. Personal profiles are optional and stay on this"
+                + " phone.",
+            14,
+            MUTED));
+    list.addView(
+        button(
+            (active.equals(Profiles.GATE) ? "✓  " : "") + "VPN Gate · Default",
+            () -> select(dialog, Profiles.GATE)));
+    for (String id : Profiles.ids(p)) {
+      list.addView(
+          button(
+              (active.equals(id) ? "✓  " : "")
+                  + flagged(Profiles.country(p, id))
+                  + " · "
+                  + Profiles.label(p, id),
+              () -> {
+                dialog.dismiss();
+                manage(id);
+              }));
+    }
+    list.addView(label("ADD A PERSONAL PROFILE", 12, MUTED));
+    list.addView(
+        button(
+            "Import OpenVPN or WireGuard",
+            () -> {
+              dialog.dismiss();
+              Intent pick =
+                  new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                      .addCategory(Intent.CATEGORY_OPENABLE)
+                      .setType("*/*")
+                      .putExtra(Intent.EXTRA_LOCAL_ONLY, true);
+              try {
+                startActivityForResult(pick, 78);
+              } catch (ActivityNotFoundException e) {
+                toast("No file picker available");
+              }
+            }));
+    list.addView(
+        label(
+            "Use a trusted .ovpn or .conf file. No app or login is added automatically.",
+            13,
+            MUTED));
+    dialog.show();
+    dialog.getWindow().setBackgroundDrawable(bg(BG));
+  }
+
+  boolean idle() {
+    if (Tunnel.current == null) return true;
+    toast("Disconnect before changing provider");
+    return false;
+  }
+
+  void select(AlertDialog dialog, String id) {
+    if (!idle()) return;
+    p.edit().putString("provider", id).apply();
+    dialog.dismiss();
+    tab = 0;
+    render();
+  }
+
+  void manage(String id) {
+    String fallback = p.getString("backup." + id, "");
+    AlertDialog dialog =
+        new AlertDialog.Builder(this)
+            .setTitle(Profiles.label(p, id))
+            .setItems(
+                new String[] {
+                  "Use this profile",
+                  "Fallback · " + (fallback.isEmpty() ? "Off" : Profiles.label(p, fallback)),
+                  "Delete profile"
+                },
+                (d, i) -> {
+                  if (!idle()) return;
+                  if (i == 0) select((AlertDialog) d, id);
+                  if (i == 1) backups(id);
+                  if (i == 2)
+                    new AlertDialog.Builder(this)
+                        .setTitle("Delete this profile?")
+                        .setMessage(
+                            "The original file stays on your device. If selected, the provider will"
+                                + " return to VPN Gate.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton(
+                            "Delete",
+                            (z, w) -> {
+                              if (idle()) {
+                                Profiles.remove(p, id);
+                                render();
+                              }
+                            })
+                        .show();
+                })
+            .setNegativeButton("Close", null)
+            .show();
+  }
+
+  void backups(String id) {
+    List<String> keys = new ArrayList<>();
+    keys.add("");
+    keys.add(Profiles.GATE);
+    for (String k : Profiles.ids(p))
+      if (!k.equals(id) && Profiles.country(p, k).equals(Profiles.country(p, id))) keys.add(k);
+    String[] labels = new String[keys.size()];
+    labels[0] = "Off";
+    for (int i = 1; i < labels.length; i++) labels[i] = Profiles.label(p, keys.get(i));
+    new AlertDialog.Builder(this)
+        .setTitle("If this profile fails")
+        .setItems(
+            labels,
+            (x, i) -> {
+              String backup = keys.get(i);
+              Runnable save =
+                  () -> {
+                    if (idle()) {
+                      p.edit().putString("backup." + id, backup).apply();
+                      toast("Fallback saved");
+                    }
+                  };
+              if (backup.isEmpty()) save.run();
+              else
+                new AlertDialog.Builder(this)
+                    .setTitle("Allow automatic fallback?")
+                    .setMessage(
+                        "Traffic will switch to "
+                            + labels[i]
+                            + " in "
+                            + flagged(Profiles.country(p, id))
+                            + " if this profile fails. "
+                            + (backup.equals(Profiles.GATE)
+                                ? "VPN Gate volunteers log connection details and packet headers."
+                                : "The backup provider will handle your traffic."))
+                    .setPositiveButton("Allow", (z, w) -> save.run())
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            })
+        .setNegativeButton("Cancel", null)
+        .show();
+  }
+
+  void importFile(Uri uri) {
+    if (uri == null || !"content".equals(uri.getScheme())) {
+      toast("Select a local profile");
+      return;
+    }
+    new Thread(
+            () -> {
+              try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+                byte[] data = in.readNBytes(131073);
+                Profiles.require(data.length <= 131072);
+                String source = new String(data, java.nio.charset.StandardCharsets.UTF_8);
+                Relay parsed = Profiles.parse(source);
+                h.post(
+                    () -> {
+                      if (!isDestroyed()) profileForm(source, parsed);
+                    });
+              } catch (Exception e) {
+                h.post(
+                    () ->
+                        toast(
+                            "Unsupported profile. Use an inline OpenVPN file or a one-peer"
+                                + " full-tunnel WireGuard configuration."));
+              }
+            })
+        .start();
+  }
+
+  EditText field(LinearLayout list, String hint) {
+    EditText t = new EditText(this);
+    t.setHint(hint);
+    t.setSingleLine();
+    t.setTextColor(TEXT);
+    t.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+    list.addView(t);
+    return t;
+  }
+
+  void profileForm(String source, Relay parsed) {
+    LinearLayout form = column();
+    form.setPadding(dp(16), dp(10), dp(16), dp(14));
+    ScrollView scroll = new ScrollView(this);
+    scroll.addView(form);
+    form.addView(
+        label(
+            "Confirm the expected exit country. Saving does not select this profile.", 14, MUTED));
+    EditText name = field(form, "Profile name"), iso = field(form, "Country code");
+    iso.setText(Relay.country(p));
+    EditText user = field(form, "OpenVPN username"), pass = field(form, "OpenVPN password");
+    pass.setInputType(129);
+    if (!parsed.auth) {
+      user.setVisibility(View.GONE);
+      pass.setVisibility(View.GONE);
+    }
+    AlertDialog dialog =
+        new AlertDialog.Builder(this)
+            .setTitle("Import " + (parsed.wg == null ? "OpenVPN" : "WireGuard"))
+            .setView(scroll)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save", null)
+            .create();
+    dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    dialog.show();
+    dialog.getWindow().setBackgroundDrawable(bg(BG));
+    dialog
+        .getButton(-1)
+        .setOnClickListener(
+            v -> {
+              String label = name.getText().toString().trim(),
+                  code = iso.getText().toString().trim().toUpperCase(Locale.ROOT);
+              if (label.isEmpty()
+                  || label.length() > 32
+                  || label.equalsIgnoreCase("VPN Gate")
+                  || Profiles.ids(p).stream()
+                      .anyMatch(k -> label.equalsIgnoreCase(Profiles.label(p, k)))) {
+                name.setError("Enter a unique name up to 32 characters");
+                return;
+              }
+              if (!Arrays.asList(Locale.getISOCountries()).contains(code)) {
+                iso.setError("Use a two-letter code such as JP");
+                return;
+              }
+              String u = user.getText().toString(), pw = pass.getText().toString();
+              if (parsed.auth && (u.isEmpty() || pw.isEmpty())) {
+                pass.setError("Enter both credentials");
+                return;
+              }
+              try {
+                Profiles.quote(u);
+                Profiles.quote(pw);
+              } catch (Exception e) {
+                toast("Invalid credentials");
+                return;
+              }
+              dialog.dismiss();
+              new Thread(
+                      () -> {
+                        try {
+                          Profiles.save(p, label, code, source, u, pw);
+                          h.post(
+                              () -> {
+                                if (!isDestroyed()) {
+                                  toast("Saved · current provider unchanged");
+                                  providers();
+                                }
+                              });
+                        } catch (Exception e) {
+                          h.post(() -> toast("Could not encrypt and save profile"));
+                        }
+                      })
+                  .start();
+            });
+  }
+
   void dashboard() {
     LinearLayout card = column();
     card.setGravity(Gravity.CENTER);
@@ -203,34 +469,43 @@ public class Home extends Activity {
       row.addView(connect, a);
       add(row);
     } else add(connect);
-    add(label("LOCATION", 12, MUTED));
-    String country = Relay.country(p);
-    pair(
-        button(
-            flagged(country)
-                + "   ·   "
-                + (p.getString("server", "").isEmpty() ? "Automatic" : p.getString("server", "")),
-            () -> {
-              tab = 1;
-              render();
-            }),
-        star("country." + country, name(country)));
-    add(
-        button(
-            "Switch server",
-            () -> {
-              if (Tunnel.connected && Tunnel.current != null) Tunnel.current.switchServer();
-              else {
+    String provider = Profiles.selected(p);
+    add(button("Provider · " + Profiles.label(p, provider), this::providers));
+    if (provider.equals(Profiles.GATE)) {
+      add(label("LOCATION", 12, MUTED));
+      String country = Relay.country(p);
+      pair(
+          button(
+              flagged(country)
+                  + "   ·   "
+                  + (p.getString("server", "").isEmpty() ? "Automatic" : p.getString("server", "")),
+              () -> {
                 tab = 1;
                 render();
-              }
-            }));
+              }),
+          star("country." + country, name(country)));
+      add(
+          button(
+              "Switch server",
+              () -> {
+                if (Tunnel.connected && Tunnel.current != null) Tunnel.current.switchServer();
+                else {
+                  tab = 1;
+                  render();
+                }
+              }));
+    } else add(label("Expected exit · " + flagged(Profiles.country(p, provider)), 14, MUTED));
     info = label("", 13, MUTED);
     add(info);
     add(
         label(
-            "VPN Gate uses volunteer servers and logs connection details and packet headers. Avoid"
-                + " sensitive traffic.",
+            !provider.equals(Profiles.GATE)
+                ? "Fallback · "
+                    + Profiles.label(p, p.getString("backup." + provider, ""))
+                        .replace("Missing profile", "Off")
+                    + " · Check your provider’s privacy policy."
+                : "VPN Gate uses volunteer servers and logs connection details and packet headers."
+                      + " Avoid sensitive traffic.",
             13,
             MUTED));
     update();
@@ -287,12 +562,18 @@ public class Home extends Activity {
             : "↓ —     ↑ —");
     connect.setText(
         service == null
-            ? "Connect to " + flagged(Relay.country(p))
+            ? "Connect to " + flagged(Profiles.country(p, Profiles.selected(p)))
             : connecting ? "Cancel" : "Disconnect");
     connect.setEnabled(true);
     int n = p.getStringSet("apps", Collections.emptySet()).size();
+    String active = service == null ? "" : service.activeProvider;
+    String hint =
+        service != null && !active.equals(Profiles.selected(p))
+            ? "Using backup · " + Profiles.label(p, active) + "\n"
+            : "";
     info.setText(
-        (n == 0 ? "All apps" : n + " selected apps")
+        hint
+            + (n == 0 ? "All apps" : n + " selected apps")
             + "   ·   "
             + (p.getBoolean("retry", true) ? "Auto reconnect on" : "Manual reconnect")
             + "\n"
@@ -371,6 +652,7 @@ public class Home extends Activity {
 
   protected void onActivityResult(int r, int code, Intent data) {
     super.onActivityResult(r, code, data);
+    if (r == 78 && code == RESULT_OK && data != null) importFile(data.getData());
     if (r == 42) {
       if (code == RESULT_OK) start();
       else toast("VPN permission required");
@@ -406,6 +688,12 @@ public class Home extends Activity {
   }
 
   void servers() {
+    if (!Profiles.GATE.equals(Profiles.selected(p))) {
+      add(label("Personal profiles", 24, TEXT));
+      add(button(Profiles.label(p, Profiles.selected(p)) + " · Manage", this::providers));
+      add(label("Choose VPN Gate to browse volunteer servers.", 14, MUTED));
+      return;
+    }
     if (note.isEmpty()
         && (Relay.all.isEmpty()
             || Relay.ranked(p, Relay.country(p)).stream().anyMatch(r -> !r.udp && r.ms == 0)))
@@ -514,18 +802,22 @@ public class Home extends Activity {
 
   void settings() {
     add(label("Connection", 24, TEXT));
+    add(button("Providers and profiles", this::providers));
     Switch udp = new Switch(this);
-    udp.setText("Prefer UDP · TCP fallback");
+    udp.setText("VPN Gate · Prefer UDP");
     udp.setTextColor(TEXT);
     udp.setChecked(p.getBoolean("udp", true));
     udp.setMinHeight(dp(54));
     udp.setOnCheckedChangeListener((b, on) -> p.edit().putBoolean("udp", on).apply());
-    add(udp);
-    add(
-        label(
-            "Off prefers TCP. A selected server goes first. Changes apply next time you connect.",
-            13,
-            MUTED));
+    boolean gate = Profiles.GATE.equals(Profiles.selected(p));
+    if (gate) {
+      add(udp);
+      add(
+          label(
+              "Off prefers TCP. A selected server goes first. Changes apply next time you connect.",
+              13,
+              MUTED));
+    }
     Switch retry = new Switch(this);
     retry.setText("Auto reconnect and switch servers");
     retry.setTextColor(TEXT);
@@ -535,8 +827,11 @@ public class Home extends Activity {
     add(retry);
     add(
         label(
-            "Retries stay in the selected country. One TCP fallback is allowed even with retries"
-                + " off.",
+            !gate
+                ? "Personal profiles retry only the selected profile and its explicitly chosen"
+                      + " backup."
+                : "Retries stay in the selected country. One TCP fallback is allowed even with"
+                      + " retries off.",
             13,
             MUTED));
     add(button("Choose apps", this::apps));
@@ -601,7 +896,7 @@ public class Home extends Activity {
             "About and licenses",
             () ->
                 new AlertDialog.Builder(this)
-                    .setTitle("OCEAN VPN 0.1.4")
+                    .setTitle("OCEAN VPN 0.2.0")
                     .setMessage(
                         "Independent client for VPN Gate. Not affiliated with the University of"
                             + " Tsukuba. Uses OpenVPN for Android 0.7.69 native OpenVPN engine by"
@@ -616,7 +911,7 @@ public class Home extends Activity {
                                 new android.content.Intent(
                                     android.content.Intent.ACTION_VIEW,
                                     android.net.Uri.parse(
-                                        "https://github.com/RRSlider/OCEAN-VPN/tree/v0.1.4"))))
+                                        "https://github.com/RRSlider/OCEAN-VPN"))))
                     .show()));
   }
 
